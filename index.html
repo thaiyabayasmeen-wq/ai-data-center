@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D AI Data Center</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#0a0e14;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#e6ebf2}
+canvas{display:block}
+#ui{position:fixed;top:16px;left:16px;width:264px;padding:16px;background:rgba(10,14,20,.8);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.09);border-radius:10px;z-index:5}
+h1{margin:0 0 4px;font-size:18px;font-weight:650;letter-spacing:.2px}
+#ui p{margin:0 0 12px;font-size:12px;line-height:1.45;color:#8d99ab}
+.row{display:flex;align-items:center;gap:9px;padding:6px 6px;margin:0 -6px;border-radius:6px;font-size:13px;cursor:pointer;user-select:none}
+.row:hover{background:rgba(255,255,255,.07)}
+.row input{accent-color:#4cc9f0;margin:0}
+.row i{width:10px;height:10px;border-radius:50%;flex:none}
+.btns{display:flex;gap:8px;margin-top:12px}
+button{flex:1;padding:8px 10px;font:inherit;font-size:13px;color:#e6ebf2;background:#1a2230;border:1px solid #2c3a50;border-radius:7px;cursor:pointer}
+button:hover{background:#243148}
+button:focus-visible,.row:focus-within{outline:2px solid #4cc9f0;outline-offset:1px}
+button.on{border-color:#4cc9f0}
+#tip{position:fixed;pointer-events:none;display:none;max-width:240px;padding:8px 10px;font-size:12px;line-height:1.4;background:rgba(10,14,20,.92);border:1px solid rgba(255,255,255,.14);border-radius:8px;z-index:6}
+#tip b{display:block;font-size:13px;margin-bottom:2px}
+#labels{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:3}
+.lab{position:absolute;left:0;top:0;padding:2px 7px;font-size:11px;white-space:nowrap;background:rgba(10,14,20,.78);border:1px solid;border-radius:5px;will-change:transform}
+@media(max-width:600px){#ui{width:200px;padding:12px}#ui p{display:none}}
+</style>
+</head>
+<body>
+<div id="ui">
+  <h1>3D AI Data Center</h1>
+  <p>Drag to rotate (180° range), scroll to zoom, right-drag to pan. Click an item to show or hide it.</p>
+  <div id="lg"></div>
+  <div class="btns"><button id="reset">Reset view</button><button id="lbl" class="on">Labels</button></div>
+</div>
+<div id="tip"></div><div id="labels"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+(function(){
+const GR={
+ racks:{name:'GPU racks',color:0x3ddc97,desc:'56 dark GPU server cabinets in cold-aisle / hot-aisle rows, with status LEDs.'},
+ cooling:{name:'Cooling units',color:0x4cc9f0,desc:'CRAH units, liquid manifolds (blue supply, red return) and perforated floor tiles.'},
+ pdu:{name:'PDUs',color:0xffb347,desc:'Power distribution units at each row end, fed by overhead busway.'},
+ ups:{name:'UPS batteries',color:0xb794f6,desc:'Backup UPS battery cabinets that carry the load during a grid outage.'},
+ feed:{name:'Power feed',color:0xff7a45,desc:'Utility transformers, switchgear and conduit feeding the UPS and PDUs.'},
+ trays:{name:'Overhead cable trays',color:0xff5fa2,desc:'Ladder racks carrying fiber-optic cables from the network core to each rack.'},
+ ceil:{name:'Ceiling structure',color:0x8d99ab,desc:'Ceiling beams, hangers and light panels.'}
+};
+const hex=c=>'#'+c.toString(16).padStart(6,'0');
+
+// ---------- renderer / scene ----------
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x0a0e14);
+scene.fog=new THREE.Fog(0x0a0e14,48,100);
+const camera=new THREE.PerspectiveCamera(48,innerWidth/innerHeight,.1,200);
+const P0=new THREE.Vector3(0,13,29),T0=new THREE.Vector3(0,1,-2);
+camera.position.copy(P0);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputEncoding=THREE.sRGBEncoding;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.15;
+document.body.appendChild(renderer.domElement);
+
+const controls=new THREE.OrbitControls(camera,renderer.domElement);
+controls.target.copy(T0);
+controls.enableDamping=true;controls.dampingFactor=.07;
+controls.minAzimuthAngle=-Math.PI/2;controls.maxAzimuthAngle=Math.PI/2; // 180° sweep
+controls.minPolarAngle=.05;controls.maxPolarAngle=Math.PI/2-.05;       // stays above floor
+controls.minDistance=4;controls.maxDistance=60;
+controls.update();
+
+// ---------- lights ----------
+scene.add(new THREE.HemisphereLight(0x9bb4d8,0x10141a,.6));
+const sun=new THREE.DirectionalLight(0xffffff,1.1);
+sun.position.set(10,24,14);sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{left:-24,right:24,top:20,bottom:-20,near:1,far:70});
+sun.shadow.bias=-.0005;sun.shadow.normalBias=.03;
+scene.add(sun);
+[[0,1.6,-6,0x4cc9f0,.7],[0,1.6,0,0x4cc9f0,.7],[0,1.6,-3,0xff6a4a,.5],[-14,2.4,-2,0x4cc9f0,.6],[14,2.4,-2,0x4cc9f0,.6],[0,2,9,0xb794f6,.5]]
+ .forEach(([x,y,z,c,i])=>{const l=new THREE.PointLight(c,i,14);l.position.set(x,y,z);scene.add(l)});
+
+// ---------- helpers ----------
+const G={};for(const k in GR){G[k]=new THREE.Group();scene.add(G[k])}
+const mc={};
+function M(k,c,o){o=o||{};const id=k+c+JSON.stringify(o);return mc[id]||(mc[id]=new THREE.MeshStandardMaterial(Object.assign({color:c,roughness:.5,metalness:.4},o)))}
+function add(k,geo,mat,x,y,z){const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;G[k].add(m);return m}
+function bx(k,w,h,d,c,x,y,z,o){return add(k,new THREE.BoxGeometry(w,h,d),M(k,c,o),x,y,z)}
+const UP=new THREE.Vector3(0,1,0);
+function pipe(k,a,b,r,c,o){a=new THREE.Vector3(...a);b=new THREE.Vector3(...b);const d=b.clone().sub(a);
+ const m=add(k,new THREE.CylinderGeometry(r,r,d.length(),12),M(k,c,o||{roughness:.3,metalness:.6}),0,0,0);
+ m.position.copy(a).add(b).multiplyScalar(.5);m.quaternion.setFromUnitVectors(UP,d.normalize());return m}
+const D=new THREE.Object3D();
+function mk(k,geo,mat,n){const im=new THREE.InstancedMesh(geo,mat,n);im.castShadow=im.receiveShadow=true;im._i=0;G[k].add(im);return im}
+function put(im,x,y,z,c,ry){D.position.set(x,y,z);D.rotation.set(0,ry||0,0);D.updateMatrix();im.setMatrixAt(im._i,D.matrix);if(c)im.setColorAt(im._i,c);im._i++}
+function tex(draw,s){s=s||128;const c=document.createElement('canvas');c.width=c.height=s;draw(c.getContext('2d'),s);
+ const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=8;t.encoding=THREE.sRGBEncoding;return t}
+function cable(pts,c,r){const g=new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(p=>new THREE.Vector3(...p))),24,r||.016,5,false);
+ const m=new THREE.Mesh(g,M('trays',c,{emissive:c,emissiveIntensity:.3,roughness:.4,metalness:0}));m.castShadow=true;G.trays.add(m)}
+
+// ---------- raised floor ----------
+const ft=tex((g,s)=>{g.fillStyle='#2e3745';g.fillRect(0,0,s,s);g.fillStyle='#1d2430';g.fillRect(4,4,s-8,s-8)});
+ft.repeat.set(40/.6,28/.6);
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(40,28),new THREE.MeshStandardMaterial({map:ft,roughness:.75,metalness:.2}));
+floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;scene.add(floor);
+const slab=new THREE.Mesh(new THREE.BoxGeometry(40.6,.5,28.6),new THREE.MeshStandardMaterial({color:0x0d1015}));
+slab.position.y=-.26;scene.add(slab);
+function strip(w,d,x,z,c,o){const m=new THREE.Mesh(new THREE.PlaneGeometry(w,d),new THREE.MeshBasicMaterial({color:c,transparent:true,opacity:o,depthWrite:false}));
+ m.rotation.x=-Math.PI/2;m.position.set(x,.008,z);scene.add(m)}
+[-6,0].forEach(z=>strip(13.6,1.65,0,z,0x2f8fff,.16));
+strip(13.6,2,0,-3,0xff5a3c,.13);
+
+// perforated tiles (cold aisles)
+const pt=tex((g,s)=>{g.fillStyle='#262d38';g.fillRect(0,0,s,s);g.fillStyle='#05070a';
+ for(let i=0;i<8;i++)for(let j=0;j<8;j++){g.beginPath();g.arc(12+i*14.5,12+j*14.5,4.2,0,7);g.fill()}
+ g.strokeStyle='#4a5667';g.lineWidth=4;g.strokeRect(0,0,s,s)});
+const tiles=mk('cooling',new THREE.PlaneGeometry(.58,.58),new THREE.MeshStandardMaterial({map:pt,roughness:.6,metalness:.5}),88);
+tiles.castShadow=false;
+[-6,0].forEach(za=>[-.3,.3].forEach(o=>{for(let i=0;i<22;i++){D.position.set((i-10.5)*.6,.012,za+o);D.rotation.set(-Math.PI/2,0,0);D.updateMatrix();tiles.setMatrixAt(tiles._i++,D.matrix)}}));
+
+// ---------- GPU racks ----------
+const rows=[[-7.4,1],[-4.6,-1],[-1.4,1],[1.4,-1]],N=16,SP=.8,RH=2.2,nR=rows.length*N;
+const rk=mk('racks',new THREE.BoxGeometry(.74,RH,1.15),M('racks',0x171b22,{metalness:.7,roughness:.4}),nR);
+const pl=mk('racks',new THREE.BoxGeometry(.66,.125,.02),M('racks',0x2a303a,{metalness:.5,roughness:.5}),nR*14);
+const led=mk('racks',new THREE.BoxGeometry(.03,.03,.02),new THREE.MeshBasicMaterial({color:0xffffff}),nR*42);led.castShadow=false;
+const vb=mk('cooling',new THREE.CylinderGeometry(.025,.025,2.13,8),M('cooling',0x2f8fff,{emissive:0x1060ff,emissiveIntensity:.35,roughness:.3}),nR);
+const vr=mk('cooling',new THREE.CylinderGeometry(.025,.025,2.3,8),M('cooling',0xff5a3c,{emissive:0xff3010,emissiveIntensity:.35,roughness:.3}),nR);
+const LC=[0x2bff88,0x3aa0ff,0xffb020],lc=[],lb=[];
+rows.forEach(([rz,dir])=>{for(let i=0;i<N;i++){const x=(i-7.5)*SP;
+ put(rk,x,RH/2,rz);put(vb,x-.1,1.315,rz-dir*.62);put(vr,x+.1,1.4,rz-dir*.78);
+ for(let s=0;s<14;s++){const y=.25+s*.145;put(pl,x,y,rz+dir*.585);
+  for(let k=0;k<3;k++){const r=Math.random(),c=new THREE.Color(LC[r<.65?0:r<.9?1:2]);put(led,x-.27+k*.055,y,rz+dir*.6,c);lc.push(c);lb.push(c.clone())}}}});
+
+// ---------- liquid cooling pipes ----------
+const BL=0x2f8fff,RD=0xff5a3c,pb={emissive:BL,emissiveIntensity:.3,roughness:.3,metalness:.5},pr={emissive:RD,emissiveIntensity:.3,roughness:.3,metalness:.5};
+rows.forEach(([rz,dir])=>{pipe('cooling',[-7.6,2.38,rz-dir*.62],[7.6,2.38,rz-dir*.62],.05,BL,pb);pipe('cooling',[-7.9,2.55,rz-dir*.78],[7.9,2.55,rz-dir*.78],.05,RD,pr)});
+const LV=tex((g,w)=>{g.fillStyle='#10151c';g.fillRect(0,0,w,w);for(let y=6;y<w;y+=10){g.fillStyle='#2b3643';g.fillRect(4,y,w-8,5)}g.fillStyle='rgba(76,201,240,.5)';g.fillRect(4,0,w-8,3)});
+const CZ=[-7.5,-3.5,.5,4.5],fans=[];
+[1,-1].forEach(s=>{
+ pipe('cooling',[s*7.6,2.38,-8.02],[s*7.6,2.38,4.8],.06,BL,pb);pipe('cooling',[s*7.9,2.55,-8.18],[s*7.9,2.55,4.8],.06,RD,pr);
+ const th=-s*Math.PI/2;
+ CZ.forEach(zc=>{
+  pipe('cooling',[s*7.6,2.38,zc-.3],[s*14.4,2.38,zc-.3],.05,BL,pb);pipe('cooling',[s*7.9,2.55,zc+.3],[s*14.4,2.55,zc+.3],.05,RD,pr);
+  bx('cooling',1.3,2.7,2.2,0x252d38,s*15,1.35,zc,{metalness:.6,roughness:.45});
+  const lv=new THREE.Mesh(new THREE.PlaneGeometry(2,1.3),new THREE.MeshStandardMaterial({map:LV,roughness:.5,metalness:.5}));
+  lv.position.set(s*14.34,.85,zc);lv.rotation.y=th;G.cooling.add(lv);
+  bx('cooling',.05,.05,.05,0x4cc9f0,s*14.33,2.5,zc+.95,{emissive:0x4cc9f0,emissiveIntensity:2});
+  [-.5,.5].forEach(o=>{const pv=new THREE.Group();pv.position.set(s*14.33,2.0,zc+o);pv.rotation.y=th;
+   const ring=new THREE.Mesh(new THREE.TorusGeometry(.38,.035,8,24),M('cooling',0x4cc9f0,{emissive:0x4cc9f0,emissiveIntensity:.6}));pv.add(ring);
+   const bl=new THREE.Group();for(let a=0;a<5;a++){const b=new THREE.Mesh(new THREE.BoxGeometry(.07,.32,.012),M('cooling',0x7a8696));b.position.set(Math.sin(a*1.2566)*.18,Math.cos(a*1.2566)*.18,0);b.rotation.z=-a*1.2566;bl.add(b)}
+   pv.add(bl);G.cooling.add(pv);fans.push([bl,s])});
+ });
+});
+
+// ---------- PDUs + busway ----------
+rows.forEach(([rz,dir])=>{
+ bx('pdu',11.4+1.4,.1,.2,0xe0a820,0,2.62,rz-dir*.35,{roughness:.4,metalness:.5});
+ [1,-1].forEach(s=>{
+  bx('pdu',.5,2,.85,0x2b2620,s*6.95,1,rz,{metalness:.6,roughness:.45});
+  bx('pdu',.3,.18,.02,0xffb347,s*6.95,1.6,rz+dir*.43,{emissive:0xffb347,emissiveIntensity:1.5});
+  bx('pdu',.3,.05,.02,0x2bff88,s*6.95,1.3,rz+dir*.43,{emissive:0x2bff88,emissiveIntensity:2});
+  pipe('pdu',[s*6.4,2.62,rz-dir*.35],[s*6.95,2,rz],.04,0xe0a820);
+ });
+});
+
+// ---------- UPS cabinets ----------
+for(let i=0;i<8;i++){const x=-10+i*1.15;
+ bx('ups',1,2,.9,0x1f2230,x,1,9.2,{metalness:.6,roughness:.45});
+ bx('ups',.6,.05,.02,0xb794f6,x,1.7,8.74,{emissive:0xb794f6,emissiveIntensity:1.6});
+ for(let k=0;k<5;k++)bx('ups',.08,.14,.02,k<4?0x2bff88:0x1c2a24,x-.2+k*.1,1.3,8.74,{emissive:k<4?0x2bff88:0x000000,emissiveIntensity:2});
+ pipe('feed',[x,2,9.2],[x,2.8,9.2],.05,0xff7a45);
+}
+// ---------- power feed area ----------
+[5,8].forEach(x=>{bx('feed',2,2.4,1.5,0x2a3328,x,1.2,9.2,{metalness:.5,roughness:.5});
+ for(let k=-1;k<=1;k++){add('feed',new THREE.CylinderGeometry(.09,.11,.4,12),M('feed',0xcfd6dd,{roughness:.2}),x+k*.55,2.6,9.2)}
+ pipe('feed',[x,2.8,9.2],[x,2.4,9.2],.05,0xff7a45)});
+[11.2,12.4,13.6].forEach(x=>{bx('feed',1.1,2.4,1,0x3a4048,x,1.2,9.2,{metalness:.6,roughness:.45});
+ bx('feed',.1,.1,.02,0xff4040,x-.2,1.9,8.7,{emissive:0xff4040,emissiveIntensity:2});
+ bx('feed',.1,.1,.02,0x2bff88,x+.2,1.9,8.7,{emissive:0x2bff88,emissiveIntensity:2});
+ pipe('feed',[x,2.4,9.2],[x,2.8,9.2],.05,0xff7a45)});
+[[9,7.7,12,.12],[9,10.9,12,.12]].forEach(([x,z,w,d])=>bx('feed',w,.01,d,0xffcc00,x+3,.01,z,{emissive:0xffcc00,emissiveIntensity:.8}));
+[[3,9.3],[15,9.3]].forEach(([x,z])=>bx('feed',.12,.01,3.3,0xffcc00,x,.01,z,{emissive:0xffcc00,emissiveIntensity:.8}));
+pipe('feed',[-10,2.8,9.2],[14,2.8,9.2],.08,0xff7a45);
+[1,-1].forEach(s=>{pipe('feed',[s*8.6,2.8,9.2],[s*8.6,2.8,-7.4],.08,0xff7a45);
+ rows.forEach(([rz])=>{pipe('feed',[s*8.6,2.8,rz],[s*6.95,2.8,rz],.06,0xff7a45);pipe('feed',[s*6.95,2.8,rz],[s*6.95,2,rz],.06,0xff7a45)})});
+
+// ---------- network core + overhead trays ----------
+for(let i=0;i<5;i++){const x=(i-2)*1.1;
+ bx('trays',.8,2.2,1.1,0x10202e,x,1.1,-11.5,{metalness:.6,roughness:.4});
+ for(let k=0;k<8;k++)bx('trays',.6,.04,.02,0x3aa0ff,x,.4+k*.22,-10.94,{emissive:0x3aa0ff,emissiveIntensity:1.5});
+ cable([[x,2.25,-11.5],[x,3,-11.4],[x*.3,3.65,-10.8],[x*.1,3.8,-10.2]],[0xffd23f,0x35e0ff,0xff5fa2,0xb6ff3c,0xff8a30][i]);
+}
+const TC=0x6b7380;
+function ladder(cx,y,cz,len,alongX){const n=Math.floor(len/.35),w=.6;
+ const rg=new THREE.BoxGeometry(alongX?len:.05,.08,alongX?.05:len);
+ [-1,1].forEach(o=>add('trays',rg,M('trays',TC,{metalness:.6,roughness:.4}),cx+(alongX?0:o*w/2),y,cz+(alongX?o*w/2:0)));
+ const im=mk('trays',new THREE.BoxGeometry(alongX?.04:w,.03,alongX?w:.04),M('trays',TC,{metalness:.6,roughness:.4}),n);
+ for(let i=0;i<n;i++){const t=(i+.5)*len/n-len/2;put(im,cx+(alongX?t:0),y,cz+(alongX?0:t))}}
+[-6,0].forEach(z=>ladder(0,3.4,z,15,true));
+ladder(0,3.75,-5.1,11,false);
+[-6,0].forEach(z=>bx('trays',.06,.35,.06,TC,0,3.58,z));
+const hg=mk('ceil',new THREE.CylinderGeometry(.015,.015,1.2,6),M('ceil',0x555d6a),24);
+[-6,0].forEach(z=>{for(let i=0;i<8;i++)put(hg,-7+i*2,4,z+0);});
+for(let i=0;i<8;i++)put(hg,0,4.2,-10.3+i*1.4);
+const CC=[0xffd23f,0x35e0ff,0xff5fa2,0xb6ff3c,0xff8a30,0xe8f0ff];
+[-6,0].forEach(za=>{
+ CC.forEach((c,j)=>{const p=[];for(let i=0;i<=12;i++)p.push([-7+i*1.17,3.46+j*.004,za-.2+j*.08+Math.sin(i*.9+j)*.03]);cable(p,c)});
+ rows.forEach(([rz,dir])=>{if(Math.abs(rz-za)>1.6)return;const dz=rz-za;
+  for(let i=0;i<N;i+=1){const x=(i-7.5)*SP,c=CC[(i+(dir>0?0:3))%6];
+   cable([[x,3.46,za],[x,3.15,za+dz*.4],[x+.03,2.6,rz+dir*.2],[x+.05,2.24,rz+dir*.2]],c,.014)}})});
+CC.slice(0,4).forEach((c,j)=>{const p=[];for(let i=0;i<=10;i++)p.push([-.2+j*.13+Math.sin(i+j)*.03,3.82,-10.3+i*1.05]);cable(p,c)});
+
+// ---------- ceiling structure ----------
+[-12,-6,0,6,12].forEach(z=>{const b=bx('ceil',40,.25,.2,0x1c222b,0,4.62,z);b.castShadow=false});
+[-18,-12,-6,0,6,12,18].forEach(x=>{const b=bx('ceil',.2,.25,28,0x1c222b,x,4.62,0);b.castShadow=false});
+[[-19.6,-13.6],[19.6,-13.6],[-19.6,13.6],[19.6,13.6]].forEach(([x,z])=>{const b=bx('ceil',.4,4.7,.4,0x1c222b,x,2.35,z);b.castShadow=false});
+for(let x=-15;x<=15;x+=6)for(let z=-9;z<=9;z+=6){const l=bx('ceil',1.8,.04,.4,0xf2f6ff,x,4.48,z,{emissive:0xf2f6ff,emissiveIntensity:2.2});l.castShadow=false}
+
+// ---------- tag meshes for picking ----------
+const pick=[];
+for(const k in G)G[k].traverse(o=>{if(o.isMesh){o.userData.k=k;if(o!==led&&k!=='ceil')pick.push(o)}});
+
+// ---------- UI: legend, highlight, tooltip, labels ----------
+let hk=null;
+function setE(k,on){G[k].traverse(o=>{const m=o.material;if(!m||!m.emissive)return;
+ if(on){if(m.userData.e0===undefined){m.userData.e0=m.emissive.getHex();m.userData.i0=m.emissiveIntensity}m.emissive.setHex(GR[k].color);m.emissiveIntensity=.55}
+ else if(m.userData.e0!==undefined){m.emissive.setHex(m.userData.e0);m.emissiveIntensity=m.userData.i0}})}
+function hl(k){if(k===hk)return;if(hk)setE(hk,false);hk=k;if(k)setE(k,true)}
+const lg=document.getElementById('lg');
+for(const k in GR){const l=document.createElement('label');l.className='row';
+ l.innerHTML='<input type="checkbox" checked><i style="background:'+hex(GR[k].color)+'"></i>'+GR[k].name;
+ l.firstChild.onchange=e=>{G[k].visible=e.target.checked};
+ l.onmouseenter=()=>hl(k);l.onmouseleave=()=>hl(null);lg.append(l)}
+
+const ANCH=[['racks','GPU racks',0,2.9,-7.4],['cooling','CRAH cooling unit',15,3.1,-3.5],['cooling','CRAH cooling unit',-15,3.1,.5],
+ ['cooling','Liquid manifold',-7.7,2.8,-3],['pdu','PDU',7,2.3,-4.6],['ups','UPS batteries',-6,2.4,9.2],['feed','Power feed',10,2.9,9.2],
+ ['trays','Cable trays',0,3.95,-3],['trays','Network core',0,2.5,-11.5],[null,'Cold aisle',3.5,.2,0],[null,'Hot aisle',3.5,.2,-3]];
+const lab=document.getElementById('labels');
+const LB=ANCH.map(a=>{const d=document.createElement('div');d.className='lab';d.textContent=a[1];d.style.borderColor=a[0]?hex(GR[a[0]].color):'#8d99ab';lab.append(d);return{d,k:a[0],p:new THREE.Vector3(a[2],a[3],a[4])}});
+let showL=true;
+const lbtn=document.getElementById('lbl');
+lbtn.onclick=()=>{showL=!showL;lbtn.classList.toggle('on',showL);lab.style.display=showL?'':'none'};
+
+const tip=document.getElementById('tip'),rc=new THREE.Raycaster(),mp=new THREE.Vector2();
+let mx=0,my=0,onC=false,dirty=false;
+renderer.domElement.addEventListener('pointermove',e=>{mx=e.clientX;my=e.clientY;onC=true;dirty=true});
+renderer.domElement.addEventListener('pointerleave',()=>{onC=false;tip.style.display='none';hl(null)});
+function doPick(){dirty=false;mp.set(mx/innerWidth*2-1,-(my/innerHeight)*2+1);rc.setFromCamera(mp,camera);
+ const h=rc.intersectObjects(pick).find(h=>G[h.object.userData.k].visible);
+ if(h){const k=h.object.userData.k;hl(k);tip.innerHTML='<b style="color:'+hex(GR[k].color)+'">'+GR[k].name+'</b>'+GR[k].desc;
+  tip.style.display='block';tip.style.left=Math.min(mx+14,innerWidth-250)+'px';tip.style.top=(my+14)+'px'}
+ else{hl(null);tip.style.display='none'}}
+
+// ---------- camera reset ----------
+let tw=null;
+document.getElementById('reset').onclick=()=>{tw={t:0,p:camera.position.clone(),g:controls.target.clone()}};
+controls.addEventListener('start',()=>{tw=null});
+
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+
+// ---------- loop ----------
+const clock=new THREE.Clock(),PMIN=new THREE.Vector3(-20,0,-14),PMAX=new THREE.Vector3(20,5,14),v=new THREE.Vector3();
+function loop(){requestAnimationFrame(loop);
+ const dt=Math.min(clock.getDelta(),.05);
+ if(tw){tw.t=Math.min(1,tw.t+dt/1.1);const k=tw.t<.5?4*tw.t**3:1-Math.pow(-2*tw.t+2,3)/2;
+  camera.position.lerpVectors(tw.p,P0,k);controls.target.lerpVectors(tw.g,T0,k);if(tw.t>=1)tw=null}
+ controls.update();controls.target.clamp(PMIN,PMAX);
+ fans.forEach(([b,s])=>{b.rotation.z+=dt*9*s});
+ for(let n=0;n<28;n++){const i=(Math.random()*lc.length)|0,c=lc[i];
+  if(c.r+c.g+c.b>lb[i].r+lb[i].g+lb[i].b-.01)c.multiplyScalar(.12);else c.copy(lb[i]);led.setColorAt(i,c)}
+ led.instanceColor.needsUpdate=true;
+ if(dirty&&onC)doPick();
+ if(showL)LB.forEach(l=>{v.copy(l.p).project(camera);const vis=v.z<1&&(!l.k||G[l.k].visible);
+  l.d.style.display=vis?'':'none';if(vis)l.d.style.transform='translate('+((v.x*.5+.5)*innerWidth)+'px,'+((-v.y*.5+.5)*innerHeight)+'px) translate(-50%,-120%)'});
+ renderer.render(scene,camera)}
+loop();
+})();
+</script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D AI Data Center</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#0a0e14;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#e6ebf2}
+canvas{display:block}
+#ui{max-height:calc(100vh - 32px);overflow:auto;position:fixed;top:16px;left:16px;width:264px;padding:16px;background:rgba(10,14,20,.8);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.09);border-radius:10px;z-index:5}
+h1{margin:0 0 4px;font-size:18px;font-weight:650;letter-spacing:.2px}
+#ui p{margin:0 0 12px;font-size:12px;line-height:1.45;color:#8d99ab}
+.row{display:flex;align-items:center;gap:9px;padding:6px 6px;margin:0 -6px;border-radius:6px;font-size:13px;cursor:pointer;user-select:none}
+.row:hover{background:rgba(255,255,255,.07)}
+.row input{accent-color:#4cc9f0;margin:0}
+.row i{width:10px;height:10px;border-radius:50%;flex:none}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.btns #wat{flex:1 1 100%}
+.sub{margin:12px 0 2px;padding-top:10px;border-top:1px solid rgba(255,255,255,.09);font-size:12px;color:#8d99ab}
+button{flex:1;padding:8px 10px;font:inherit;font-size:13px;color:#e6ebf2;background:#1a2230;border:1px solid #2c3a50;border-radius:7px;cursor:pointer}
+button:hover{background:#243148}
+button:focus-visible,.row:focus-within{outline:2px solid #4cc9f0;outline-offset:1px}
+button.on{border-color:#4cc9f0}
+#tip{position:fixed;pointer-events:none;display:none;max-width:240px;padding:8px 10px;font-size:12px;line-height:1.4;background:rgba(10,14,20,.92);border:1px solid rgba(255,255,255,.14);border-radius:8px;z-index:6}
+#tip b{display:block;font-size:13px;margin-bottom:2px}
+#labels{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:3}
+.lab{position:absolute;left:0;top:0;padding:2px 7px;font-size:11px;white-space:nowrap;background:rgba(10,14,20,.78);border:1px solid;border-radius:5px;will-change:transform}
+@media(max-width:600px){#ui{width:200px;padding:12px}#ui p{display:none}}
+</style>
+</head>
+<body>
+<div id="ui">
+  <h1>3D AI Data Center</h1>
+  <p>Drag to rotate (180° range), scroll to zoom, right-drag to pan. Click an item to show or hide it.</p>
+  <div id="lg"></div>
+  <div class="sub">Water process, intake to discharge</div><div id="lw"></div>
+  <div class="btns"><button id="reset">Reset view</button><button id="lbl" class="on">Labels</button><button id="wat">Water process: show flow</button></div>
+</div>
+<div id="tip"></div><div id="labels"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+(function(){
+const GR={
+ racks:{name:'GPU racks',color:0x3ddc97,desc:'56 dark GPU server cabinets in cold-aisle / hot-aisle rows, with status LEDs.'},
+ cooling:{name:'Cooling units',color:0x4cc9f0,desc:'CRAH units, liquid manifolds (blue supply, red return) and perforated floor tiles.'},
+ pdu:{name:'PDUs',color:0xffb347,desc:'Power distribution units at each row end, fed by overhead busway.'},
+ ups:{name:'UPS batteries',color:0xb794f6,desc:'Backup UPS battery cabinets that carry the load during a grid outage.'},
+ feed:{name:'Power feed',color:0xff7a45,desc:'Utility transformers, switchgear and conduit feeding the UPS and PDUs.'},
+ trays:{name:'Overhead cable trays',color:0xff5fa2,desc:'Ladder racks carrying fiber-optic cables from the network core to each rack.'},
+ ceil:{name:'Ceiling structure',color:0x8d99ab,desc:'Ceiling beams, hangers and light panels.'},
+ w_intake:{w:1,name:'Intake & storage',color:0x7fb8d6,desc:'Municipal or groundwater main feeds a storage tank at the edge of the facility.'},
+ w_treat:{w:1,name:'Treatment',color:0x3de0c5,desc:'Filtration and treatment skid conditions the water before it enters the cooling loop.'},
+ w_cold:{w:1,name:'Cold supply',color:0x2f8fff,desc:'Chillers send cold treated water (blue) to the CRAH units and the rack liquid-cooling manifolds.'},
+ w_hot:{w:1,name:'Hot return',color:0xff5a3c,desc:'Water heated by the GPUs (red) returns to the external cooling towers.'},
+ w_tower:{w:1,name:'Cooling towers & evaporation',color:0xc9d6e6,desc:'Towers shed heat by evaporation (steam). Cooled water recirculates to the chillers; blowdown leaves the site.'}
+};
+const hex=c=>'#'+c.toString(16).padStart(6,'0');
+
+// ---------- renderer / scene ----------
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x0a0e14);
+scene.fog=new THREE.Fog(0x0a0e14,70,170);
+const camera=new THREE.PerspectiveCamera(48,innerWidth/innerHeight,.1,300);
+const P0=new THREE.Vector3(0,13,29),T0=new THREE.Vector3(0,1,-2);
+camera.position.copy(P0);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputEncoding=THREE.sRGBEncoding;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.15;
+document.body.appendChild(renderer.domElement);
+
+const controls=new THREE.OrbitControls(camera,renderer.domElement);
+controls.target.copy(T0);
+controls.enableDamping=true;controls.dampingFactor=.07;
+controls.minAzimuthAngle=-Math.PI/2;controls.maxAzimuthAngle=Math.PI/2; // 180° sweep
+controls.minPolarAngle=.05;controls.maxPolarAngle=Math.PI/2-.05;       // stays above floor
+controls.minDistance=4;controls.maxDistance=95;
+controls.update();
+
+// ---------- lights ----------
+scene.add(new THREE.HemisphereLight(0x9bb4d8,0x10141a,.6));
+const sun=new THREE.DirectionalLight(0xffffff,1.1);
+sun.position.set(22,24,14);sun.target.position.set(12,0,0);scene.add(sun.target);sun.castShadow=true;
+sun.shadow.mapSize.set(4096,4096);
+Object.assign(sun.shadow.camera,{left:-38,right:38,top:30,bottom:-30,near:1,far:90});
+sun.shadow.bias=-.0005;sun.shadow.normalBias=.03;
+scene.add(sun);
+[[0,1.6,-6,0x4cc9f0,.7],[0,1.6,0,0x4cc9f0,.7],[0,1.6,-3,0xff6a4a,.5],[-14,2.4,-2,0x4cc9f0,.6],[14,2.4,-2,0x4cc9f0,.6],[0,2,9,0xb794f6,.5]]
+ .forEach(([x,y,z,c,i])=>{const l=new THREE.PointLight(c,i,14);l.position.set(x,y,z);scene.add(l)});
+
+// ---------- helpers ----------
+const G={};for(const k in GR){G[k]=new THREE.Group();scene.add(G[k])}
+const mc={};
+function M(k,c,o){o=o||{};const id=k+c+JSON.stringify(o);return mc[id]||(mc[id]=new THREE.MeshStandardMaterial(Object.assign({color:c,roughness:.5,metalness:.4},o)))}
+function add(k,geo,mat,x,y,z){const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;G[k].add(m);return m}
+function bx(k,w,h,d,c,x,y,z,o){return add(k,new THREE.BoxGeometry(w,h,d),M(k,c,o),x,y,z)}
+const UP=new THREE.Vector3(0,1,0);
+function pipe(k,a,b,r,c,o){a=new THREE.Vector3(...a);b=new THREE.Vector3(...b);const d=b.clone().sub(a);
+ const m=add(k,new THREE.CylinderGeometry(r,r,d.length(),12),M(k,c,o||{roughness:.3,metalness:.6}),0,0,0);
+ m.position.copy(a).add(b).multiplyScalar(.5);m.quaternion.setFromUnitVectors(UP,d.normalize());return m}
+const D=new THREE.Object3D();
+function mk(k,geo,mat,n){const im=new THREE.InstancedMesh(geo,mat,n);im.castShadow=im.receiveShadow=true;im._i=0;G[k].add(im);return im}
+function put(im,x,y,z,c,ry){D.position.set(x,y,z);D.rotation.set(0,ry||0,0);D.updateMatrix();im.setMatrixAt(im._i,D.matrix);if(c)im.setColorAt(im._i,c);im._i++}
+function tex(draw,s){s=s||128;const c=document.createElement('canvas');c.width=c.height=s;draw(c.getContext('2d'),s);
+ const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=8;t.encoding=THREE.sRGBEncoding;return t}
+function cable(pts,c,r){const g=new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(p=>new THREE.Vector3(...p))),24,r||.016,5,false);
+ const m=new THREE.Mesh(g,M('trays',c,{emissive:c,emissiveIntensity:.3,roughness:.4,metalness:0}));m.castShadow=true;G.trays.add(m)}
+
+// ---------- raised floor ----------
+const ft=tex((g,s)=>{g.fillStyle='#2e3745';g.fillRect(0,0,s,s);g.fillStyle='#1d2430';g.fillRect(4,4,s-8,s-8)});
+ft.repeat.set(40/.6,28/.6);
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(40,28),new THREE.MeshStandardMaterial({map:ft,roughness:.75,metalness:.2}));
+floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;scene.add(floor);
+const slab=new THREE.Mesh(new THREE.BoxGeometry(40.6,.5,28.6),new THREE.MeshStandardMaterial({color:0x0d1015}));
+slab.position.y=-.26;scene.add(slab);
+function strip(w,d,x,z,c,o){const m=new THREE.Mesh(new THREE.PlaneGeometry(w,d),new THREE.MeshBasicMaterial({color:c,transparent:true,opacity:o,depthWrite:false}));
+ m.rotation.x=-Math.PI/2;m.position.set(x,.008,z);scene.add(m)}
+[-6,0].forEach(z=>strip(13.6,1.65,0,z,0x2f8fff,.16));
+strip(13.6,2,0,-3,0xff5a3c,.13);
+
+// perforated tiles (cold aisles)
+const pt=tex((g,s)=>{g.fillStyle='#262d38';g.fillRect(0,0,s,s);g.fillStyle='#05070a';
+ for(let i=0;i<8;i++)for(let j=0;j<8;j++){g.beginPath();g.arc(12+i*14.5,12+j*14.5,4.2,0,7);g.fill()}
+ g.strokeStyle='#4a5667';g.lineWidth=4;g.strokeRect(0,0,s,s)});
+const tiles=mk('cooling',new THREE.PlaneGeometry(.58,.58),new THREE.MeshStandardMaterial({map:pt,roughness:.6,metalness:.5}),88);
+tiles.castShadow=false;
+[-6,0].forEach(za=>[-.3,.3].forEach(o=>{for(let i=0;i<22;i++){D.position.set((i-10.5)*.6,.012,za+o);D.rotation.set(-Math.PI/2,0,0);D.updateMatrix();tiles.setMatrixAt(tiles._i++,D.matrix)}}));
+
+// ---------- GPU racks ----------
+const rows=[[-7.4,1],[-4.6,-1],[-1.4,1],[1.4,-1]],N=16,SP=.8,RH=2.2,nR=rows.length*N;
+const rk=mk('racks',new THREE.BoxGeometry(.74,RH,1.15),M('racks',0x171b22,{metalness:.7,roughness:.4}),nR);
+const pl=mk('racks',new THREE.BoxGeometry(.66,.125,.02),M('racks',0x2a303a,{metalness:.5,roughness:.5}),nR*14);
+const led=mk('racks',new THREE.BoxGeometry(.03,.03,.02),new THREE.MeshBasicMaterial({color:0xffffff}),nR*42);led.castShadow=false;
+const vb=mk('cooling',new THREE.CylinderGeometry(.025,.025,2.13,8),M('cooling',0x2f8fff,{emissive:0x1060ff,emissiveIntensity:.35,roughness:.3}),nR);
+const vr=mk('cooling',new THREE.CylinderGeometry(.025,.025,2.3,8),M('cooling',0xff5a3c,{emissive:0xff3010,emissiveIntensity:.35,roughness:.3}),nR);
+const LC=[0x2bff88,0x3aa0ff,0xffb020],lc=[],lb=[];
+rows.forEach(([rz,dir])=>{for(let i=0;i<N;i++){const x=(i-7.5)*SP;
+ put(rk,x,RH/2,rz);put(vb,x-.1,1.315,rz-dir*.62);put(vr,x+.1,1.4,rz-dir*.78);
+ for(let s=0;s<14;s++){const y=.25+s*.145;put(pl,x,y,rz+dir*.585);
+  for(let k=0;k<3;k++){const r=Math.random(),c=new THREE.Color(LC[r<.65?0:r<.9?1:2]);put(led,x-.27+k*.055,y,rz+dir*.6,c);lc.push(c);lb.push(c.clone())}}}});
+
+// ---------- liquid cooling pipes ----------
+const BL=0x2f8fff,RD=0xff5a3c,pb={emissive:BL,emissiveIntensity:.3,roughness:.3,metalness:.5},pr={emissive:RD,emissiveIntensity:.3,roughness:.3,metalness:.5};
+rows.forEach(([rz,dir])=>{pipe('cooling',[-7.6,2.38,rz-dir*.62],[7.6,2.38,rz-dir*.62],.05,BL,pb);pipe('cooling',[-7.9,2.55,rz-dir*.78],[7.9,2.55,rz-dir*.78],.05,RD,pr)});
+const LV=tex((g,w)=>{g.fillStyle='#10151c';g.fillRect(0,0,w,w);for(let y=6;y<w;y+=10){g.fillStyle='#2b3643';g.fillRect(4,y,w-8,5)}g.fillStyle='rgba(76,201,240,.5)';g.fillRect(4,0,w-8,3)});
+const CZ=[-7.5,-3.5,.5,4.5],fans=[];
+[1,-1].forEach(s=>{
+ pipe('cooling',[s*7.6,2.38,-8.02],[s*7.6,2.38,4.8],.06,BL,pb);pipe('cooling',[s*7.9,2.55,-8.18],[s*7.9,2.55,4.8],.06,RD,pr);
+ const th=-s*Math.PI/2;
+ CZ.forEach(zc=>{
+  pipe('cooling',[s*7.6,2.38,zc-.3],[s*14.4,2.38,zc-.3],.05,BL,pb);pipe('cooling',[s*7.9,2.55,zc+.3],[s*14.4,2.55,zc+.3],.05,RD,pr);
+  bx('cooling',1.3,2.7,2.2,0x252d38,s*15,1.35,zc,{metalness:.6,roughness:.45});
+  const lv=new THREE.Mesh(new THREE.PlaneGeometry(2,1.3),new THREE.MeshStandardMaterial({map:LV,roughness:.5,metalness:.5}));
+  lv.position.set(s*14.34,.85,zc);lv.rotation.y=th;G.cooling.add(lv);
+  bx('cooling',.05,.05,.05,0x4cc9f0,s*14.33,2.5,zc+.95,{emissive:0x4cc9f0,emissiveIntensity:2});
+  [-.5,.5].forEach(o=>{const pv=new THREE.Group();pv.position.set(s*14.33,2.0,zc+o);pv.rotation.y=th;
+   const ring=new THREE.Mesh(new THREE.TorusGeometry(.38,.035,8,24),M('cooling',0x4cc9f0,{emissive:0x4cc9f0,emissiveIntensity:.6}));pv.add(ring);
+   const bl=new THREE.Group();for(let a=0;a<5;a++){const b=new THREE.Mesh(new THREE.BoxGeometry(.07,.32,.012),M('cooling',0x7a8696));b.position.set(Math.sin(a*1.2566)*.18,Math.cos(a*1.2566)*.18,0);b.rotation.z=-a*1.2566;bl.add(b)}
+   pv.add(bl);G.cooling.add(pv);fans.push([bl,s])});
+ });
+});
+
+// ---------- PDUs + busway ----------
+rows.forEach(([rz,dir])=>{
+ bx('pdu',11.4+1.4,.1,.2,0xe0a820,0,2.62,rz-dir*.35,{roughness:.4,metalness:.5});
+ [1,-1].forEach(s=>{
+  bx('pdu',.5,2,.85,0x2b2620,s*6.95,1,rz,{metalness:.6,roughness:.45});
+  bx('pdu',.3,.18,.02,0xffb347,s*6.95,1.6,rz+dir*.43,{emissive:0xffb347,emissiveIntensity:1.5});
+  bx('pdu',.3,.05,.02,0x2bff88,s*6.95,1.3,rz+dir*.43,{emissive:0x2bff88,emissiveIntensity:2});
+  pipe('pdu',[s*6.4,2.62,rz-dir*.35],[s*6.95,2,rz],.04,0xe0a820);
+ });
+});
+
+// ---------- UPS cabinets ----------
+for(let i=0;i<8;i++){const x=-10+i*1.15;
+ bx('ups',1,2,.9,0x1f2230,x,1,9.2,{metalness:.6,roughness:.45});
+ bx('ups',.6,.05,.02,0xb794f6,x,1.7,8.74,{emissive:0xb794f6,emissiveIntensity:1.6});
+ for(let k=0;k<5;k++)bx('ups',.08,.14,.02,k<4?0x2bff88:0x1c2a24,x-.2+k*.1,1.3,8.74,{emissive:k<4?0x2bff88:0x000000,emissiveIntensity:2});
+ pipe('feed',[x,2,9.2],[x,2.8,9.2],.05,0xff7a45);
+}
+// ---------- power feed area ----------
+[5,8].forEach(x=>{bx('feed',2,2.4,1.5,0x2a3328,x,1.2,9.2,{metalness:.5,roughness:.5});
+ for(let k=-1;k<=1;k++){add('feed',new THREE.CylinderGeometry(.09,.11,.4,12),M('feed',0xcfd6dd,{roughness:.2}),x+k*.55,2.6,9.2)}
+ pipe('feed',[x,2.8,9.2],[x,2.4,9.2],.05,0xff7a45)});
+[11.2,12.4,13.6].forEach(x=>{bx('feed',1.1,2.4,1,0x3a4048,x,1.2,9.2,{metalness:.6,roughness:.45});
+ bx('feed',.1,.1,.02,0xff4040,x-.2,1.9,8.7,{emissive:0xff4040,emissiveIntensity:2});
+ bx('feed',.1,.1,.02,0x2bff88,x+.2,1.9,8.7,{emissive:0x2bff88,emissiveIntensity:2});
+ pipe('feed',[x,2.4,9.2],[x,2.8,9.2],.05,0xff7a45)});
+[[9,7.7,12,.12],[9,10.9,12,.12]].forEach(([x,z,w,d])=>bx('feed',w,.01,d,0xffcc00,x+3,.01,z,{emissive:0xffcc00,emissiveIntensity:.8}));
+[[3,9.3],[15,9.3]].forEach(([x,z])=>bx('feed',.12,.01,3.3,0xffcc00,x,.01,z,{emissive:0xffcc00,emissiveIntensity:.8}));
+pipe('feed',[-10,2.8,9.2],[14,2.8,9.2],.08,0xff7a45);
+[1,-1].forEach(s=>{pipe('feed',[s*8.6,2.8,9.2],[s*8.6,2.8,-7.4],.08,0xff7a45);
+ rows.forEach(([rz])=>{pipe('feed',[s*8.6,2.8,rz],[s*6.95,2.8,rz],.06,0xff7a45);pipe('feed',[s*6.95,2.8,rz],[s*6.95,2,rz],.06,0xff7a45)})});
+
+// ---------- network core + overhead trays ----------
+for(let i=0;i<5;i++){const x=(i-2)*1.1;
+ bx('trays',.8,2.2,1.1,0x10202e,x,1.1,-11.5,{metalness:.6,roughness:.4});
+ for(let k=0;k<8;k++)bx('trays',.6,.04,.02,0x3aa0ff,x,.4+k*.22,-10.94,{emissive:0x3aa0ff,emissiveIntensity:1.5});
+ cable([[x,2.25,-11.5],[x,3,-11.4],[x*.3,3.65,-10.8],[x*.1,3.8,-10.2]],[0xffd23f,0x35e0ff,0xff5fa2,0xb6ff3c,0xff8a30][i]);
+}
+const TC=0x6b7380;
+function ladder(cx,y,cz,len,alongX){const n=Math.floor(len/.35),w=.6;
+ const rg=new THREE.BoxGeometry(alongX?len:.05,.08,alongX?.05:len);
+ [-1,1].forEach(o=>add('trays',rg,M('trays',TC,{metalness:.6,roughness:.4}),cx+(alongX?0:o*w/2),y,cz+(alongX?o*w/2:0)));
+ const im=mk('trays',new THREE.BoxGeometry(alongX?.04:w,.03,alongX?w:.04),M('trays',TC,{metalness:.6,roughness:.4}),n);
+ for(let i=0;i<n;i++){const t=(i+.5)*len/n-len/2;put(im,cx+(alongX?t:0),y,cz+(alongX?0:t))}}
+[-6,0].forEach(z=>ladder(0,3.4,z,15,true));
+ladder(0,3.75,-5.1,11,false);
+[-6,0].forEach(z=>bx('trays',.06,.35,.06,TC,0,3.58,z));
+const hg=mk('ceil',new THREE.CylinderGeometry(.015,.015,1.2,6),M('ceil',0x555d6a),24);
+[-6,0].forEach(z=>{for(let i=0;i<8;i++)put(hg,-7+i*2,4,z+0);});
+for(let i=0;i<8;i++)put(hg,0,4.2,-10.3+i*1.4);
+const CC=[0xffd23f,0x35e0ff,0xff5fa2,0xb6ff3c,0xff8a30,0xe8f0ff];
+[-6,0].forEach(za=>{
+ CC.forEach((c,j)=>{const p=[];for(let i=0;i<=12;i++)p.push([-7+i*1.17,3.46+j*.004,za-.2+j*.08+Math.sin(i*.9+j)*.03]);cable(p,c)});
+ rows.forEach(([rz,dir])=>{if(Math.abs(rz-za)>1.6)return;const dz=rz-za;
+  for(let i=0;i<N;i+=1){const x=(i-7.5)*SP,c=CC[(i+(dir>0?0:3))%6];
+   cable([[x,3.46,za],[x,3.15,za+dz*.4],[x+.03,2.6,rz+dir*.2],[x+.05,2.24,rz+dir*.2]],c,.014)}})});
+CC.slice(0,4).forEach((c,j)=>{const p=[];for(let i=0;i<=10;i++)p.push([-.2+j*.13+Math.sin(i+j)*.03,3.82,-10.3+i*1.05]);cable(p,c)});
+
+// ---------- ceiling structure ----------
+[-12,-6,0,6,12].forEach(z=>{const b=bx('ceil',40,.25,.2,0x1c222b,0,4.62,z);b.castShadow=false});
+[-18,-12,-6,0,6,12,18].forEach(x=>{const b=bx('ceil',.2,.25,28,0x1c222b,x,4.62,0);b.castShadow=false});
+[[-19.6,-13.6],[19.6,-13.6],[-19.6,13.6],[19.6,13.6]].forEach(([x,z])=>{const b=bx('ceil',.4,4.7,.4,0x1c222b,x,2.35,z);b.castShadow=false});
+for(let x=-15;x<=15;x+=6)for(let z=-9;z<=9;z+=6){const l=bx('ceil',1.8,.04,.4,0xf2f6ff,x,4.48,z,{emissive:0xf2f6ff,emissiveIntensity:2.2});l.castShadow=false}
+
+// ---------- WATER PROCESS: intake > treatment > chillers > racks > cooling towers ----------
+const WC={in:0x7fb8d6,tr:0x3de0c5,cd:0x2f8fff,ht:0xff5a3c,rc:0x2fd0a0,bd:0xa08c5a};
+const gnd=new THREE.Mesh(new THREE.PlaneGeometry(300,220),new THREE.MeshStandardMaterial({color:0x0b0f14,roughness:1}));
+gnd.rotation.x=-Math.PI/2;gnd.position.y=-.52;gnd.receiveShadow=true;scene.add(gnd);
+const yard=new THREE.Mesh(new THREE.BoxGeometry(26,.5,34),new THREE.MeshStandardMaterial({color:0x151b23,roughness:.9}));
+yard.position.set(33.3,-.26,-5);yard.receiveShadow=true;scene.add(yard);
+function wp(k,pts,r,c){const o={emissive:c,emissiveIntensity:.3,roughness:.3,metalness:.5};
+ for(let i=0;i<pts.length-1;i++)pipe(k,pts[i],pts[i+1],r,c,o);
+ for(let i=1;i<pts.length-1;i++)add(k,new THREE.SphereGeometry(r*1.02,10,8),M(k,c,o),...pts[i])}
+const flows={};
+function flow(k,pts,c){(flows[k]=flows[k]||[]).push({pts:pts.map(p=>new THREE.Vector3(...p)),c})}
+function line(k,pts,r,c){wp(k,pts,r,c);flow(k,pts,c)}
+const DOT=tex((g,s)=>{const r=g.createRadialGradient(s/2,s/2,0,s/2,s/2,s/2);r.addColorStop(0,'rgba(255,255,255,1)');r.addColorStop(.4,'rgba(255,255,255,.45)');r.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=r;g.fillRect(0,0,s,s)},64);
+
+// 1. intake + storage tank
+line('w_intake',[[44.5,.7,-16.8],[34.4,.7,-16.8]],.14,WC.in);
+bx('w_intake',1.2,1.3,1.1,0x39424d,45.2,.65,-16.8);
+add('w_intake',new THREE.TorusGeometry(.3,.04,8,16),M('w_intake',WC.in,{emissive:WC.in,emissiveIntensity:.4}),45.2,1.45,-16.8).rotation.x=Math.PI/2;
+add('w_intake',new THREE.CylinderGeometry(2.4,2.4,4.4,32),M('w_intake',0x8fa3b5,{metalness:.6,roughness:.35}),32,2.2,-16.8);
+add('w_intake',new THREE.CylinderGeometry(2.5,2.5,.12,32),M('w_intake',0x5a6877,{metalness:.6,roughness:.4}),32,4.46,-16.8);
+bx('w_intake',.14,3.6,.06,0x0b2a44,32,2.2,-14.37);
+bx('w_intake',.14,2.4,.08,0x3aa0ff,32,1.6,-14.35,{emissive:0x3aa0ff,emissiveIntensity:1.5});
+line('w_intake',[[29.6,.7,-16.8],[26,.7,-16.8]],.12,WC.in);
+
+// 2. filtration / treatment skid
+bx('w_treat',4.4,.3,2.4,0x20262e,26,.15,-16.8);
+[24.7,25.9,27.1].forEach(x=>add('w_treat',new THREE.CylinderGeometry(.55,.55,1.9,20),M('w_treat',WC.tr,{metalness:.3,roughness:.4,emissive:WC.tr,emissiveIntensity:.12}),x,1.25,-17.6));
+wp('w_treat',[[24.7,2.4,-17.6],[27.1,2.4,-17.6]],.07,WC.tr);
+bx('w_treat',3.4,1.5,.8,0x1d2833,26,1.05,-16.1,{metalness:.5});
+bx('w_treat',.12,.12,.02,0x2bff88,25.2,1.4,-15.69,{emissive:0x2bff88,emissiveIntensity:2});
+bx('w_treat',.12,.12,.02,0x3aa0ff,25.5,1.4,-15.69,{emissive:0x3aa0ff,emissiveIntensity:2});
+line('w_treat',[[26,.7,-16.8],[22.4,.7,-16.8],[22.4,.7,2.4],[23.5,1,2.4]],.12,WC.tr);
+
+// 3. chiller plant + cold supply
+bx('w_cold',11,.3,3,0x20262e,28,.15,2.4);
+[25.5,30.5].forEach(x=>{
+ add('w_cold',new THREE.CylinderGeometry(.9,.9,4,24),M('w_cold',0x2b3a4d,{metalness:.65,roughness:.35}),x,1.3,2.4).rotation.z=Math.PI/2;
+ add('w_cold',new THREE.CylinderGeometry(.95,.95,.25,24),M('w_cold',WC.cd,{emissive:WC.cd,emissiveIntensity:.5}),x,1.3,2.4).rotation.z=Math.PI/2});
+wp('w_cold',[[27.5,1,2.4],[28.5,1,2.4]],.1,WC.tr);
+line('w_cold',[[25.5,2.2,2.4],[25.5,2.38,2.4],[25.5,2.38,6.6],[7.6,2.38,6.6],[7.6,2.38,4.8]],.06,WC.cd);
+line('w_cold',[[30.5,2.2,2.4],[30.5,2.38,2.4],[30.5,2.38,6.6],[25.5,2.38,6.6]],.06,WC.cd);
+line('w_cold',[[7.6,2.38,5.4],[-7.6,2.38,5.4],[-7.6,2.38,4.8]],.06,WC.cd);
+flow('w_cold',[[7.6,2.38,4.8],[7.6,2.38,-8.02]],WC.cd);
+flow('w_cold',[[-7.6,2.38,4.8],[-7.6,2.38,-8.02]],WC.cd);
+[1,-1].forEach(s=>CZ.forEach(zc=>{flow('w_cold',[[s*7.6,2.38,zc-.3],[s*14.4,2.38,zc-.3]],WC.cd);flow('w_hot',[[s*14.4,2.55,zc+.3],[s*7.9,2.55,zc+.3]],WC.ht)}));
+rows.forEach(([rz,dir])=>[1,-1].forEach(s=>{flow('w_cold',[[s*7.6,2.38,rz-dir*.62],[0,2.38,rz-dir*.62]],WC.cd);flow('w_hot',[[0,2.55,rz-dir*.78],[s*7.9,2.55,rz-dir*.78]],WC.ht)}));
+
+// 4. hot return to the cooling towers
+line('w_hot',[[7.9,2.55,4.8],[7.9,2.55,7.2],[34.6,2.55,7.2],[34.6,2.55,-2.5]],.065,WC.ht);
+line('w_hot',[[-7.9,2.55,4.8],[-7.9,2.55,5.9],[7.9,2.55,5.9],[7.9,2.55,7.2]],.06,WC.ht);
+flow('w_hot',[[7.9,2.55,-8.18],[7.9,2.55,4.8]],WC.ht);
+flow('w_hot',[[-7.9,2.55,-8.18],[-7.9,2.55,4.8]],WC.ht);
+const TZ=[-2.5,2.4,7.2],tfans=[];
+TZ.forEach(z=>line('w_hot',[[34.6,2.55,z],[36,2.55,z]],.06,WC.ht));
+
+// 5. cooling towers, recirculation, blowdown
+TZ.forEach(z=>{
+ bx('w_tower',3.5,.5,3.5,0x2a3340,37.5,.25,z);
+ add('w_tower',new THREE.BoxGeometry(3,3,3),new THREE.MeshStandardMaterial({map:LV,roughness:.6,metalness:.4}),37.5,2,z);
+ add('w_tower',new THREE.CylinderGeometry(1.25,1.25,.8,28,1,true),new THREE.MeshStandardMaterial({color:0x3a4452,metalness:.5,roughness:.5,side:THREE.DoubleSide}),37.5,3.9,z);
+ const fb=new THREE.Group();fb.position.set(37.5,3.8,z);
+ for(let k=0;k<2;k++){const b=new THREE.Mesh(new THREE.BoxGeometry(2,.03,.22),M('w_tower',0x7a8696));b.rotation.y=k*Math.PI/2;fb.add(b)}
+ G.w_tower.add(fb);tfans.push(fb);
+ line('w_tower',[[35.75,.35,z],[34.2,.35,z]],.09,WC.rc)});
+line('w_tower',[[34.2,.35,-2.5],[34.2,.35,2.4],[33.3,.35,2.4],[33.3,1,2.4],[32.5,1,2.4]],.09,WC.rc);
+line('w_tower',[[34.2,.35,7.2],[34.2,.35,2.4]],.09,WC.rc);
+line('w_tower',[[34.2,.35,-2.5],[34.2,.35,-8.5],[44.5,.35,-8.5]],.07,WC.bd);
+bx('w_tower',1.2,.5,1.2,0x39424d,45.2,.25,-8.5);
+const pool=add('w_tower',new THREE.PlaneGeometry(2.4,1.4),M('w_tower',0x1b3a57,{emissive:0x1b3a57,emissiveIntensity:.6}),46.3,.01,-8.5);pool.rotation.x=-Math.PI/2;pool.castShadow=false;
+
+// animated flow dots (one Points object per stage)
+const flowObjs=[];
+for(const k in flows){const L=flows[k];let tot=0;
+ L.forEach(f=>{f.cum=[0];for(let i=1;i<f.pts.length;i++)f.cum.push(f.cum[i-1]+f.pts[i].distanceTo(f.pts[i-1]));f.len=f.cum[f.cum.length-1];f.n=Math.max(2,Math.round(f.len/1.2));f.o=tot;tot+=f.n});
+ const col=new Float32Array(tot*3);
+ L.forEach(f=>{const c=new THREE.Color(f.c).lerp(new THREE.Color(0xffffff),.35);for(let i=0;i<f.n;i++)col.set([c.r,c.g,c.b],(f.o+i)*3)});
+ const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(tot*3),3));g.setAttribute('color',new THREE.BufferAttribute(col,3));
+ const p=new THREE.Points(g,new THREE.PointsMaterial({size:.4,map:DOT,vertexColors:true,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
+ p.frustumCulled=false;G[k].add(p);flowObjs.push({L,p})}
+
+// evaporation steam above the towers
+const SN=210,sdp=new Float32Array(SN*3),sdc=new Float32Array(SN*3),sd=[];
+for(let i=0;i<SN;i++)sd.push({cx:37.5+(Math.random()-.5)*1.8,cz:TZ[i%3]+(Math.random()-.5)*1.8,ph:Math.random(),sp:.09+Math.random()*.07,w:Math.random()*6});
+const sg=new THREE.BufferGeometry();sg.setAttribute('position',new THREE.BufferAttribute(sdp,3));sg.setAttribute('color',new THREE.BufferAttribute(sdc,3));
+const steam=new THREE.Points(sg,new THREE.PointsMaterial({size:2.2,map:DOT,vertexColors:true,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
+steam.frustumCulled=false;G.w_tower.add(steam);
+let wt=0;
+function updWater(dt){wt+=dt;
+ flowObjs.forEach(({L,p})=>{const a=p.geometry.attributes.position.array;
+  L.forEach(f=>{for(let i=0;i<f.n;i++){const d=(i/f.n*f.len+wt*1.8)%f.len;let s=1;while(s<f.cum.length-1&&f.cum[s]<d)s++;
+   const t=(d-f.cum[s-1])/(f.cum[s]-f.cum[s-1]||1),A=f.pts[s-1],B=f.pts[s],j=(f.o+i)*3;
+   a[j]=A.x+(B.x-A.x)*t;a[j+1]=A.y+(B.y-A.y)*t;a[j+2]=A.z+(B.z-A.z)*t}});
+  p.geometry.attributes.position.needsUpdate=true});
+ tfans.forEach(b=>{b.rotation.y+=dt*6});
+ sd.forEach((d,i)=>{d.ph+=dt*d.sp;if(d.ph>1)d.ph-=1;const b=Math.sin(d.ph*Math.PI)*.32;
+  sdp[i*3]=d.cx+d.ph*3.2+Math.sin(d.w+d.ph*5)*.3;sdp[i*3+1]=4.5+d.ph*6.5;sdp[i*3+2]=d.cz+Math.cos(d.w+d.ph*4)*.3;
+  sdc[i*3]=b;sdc[i*3+1]=b;sdc[i*3+2]=b*1.06});
+ sg.attributes.position.needsUpdate=sg.attributes.color.needsUpdate=true}
+
+// dim non-water systems while "Water process" mode is on
+const DIM=['pdu','ups','feed','trays','ceil'];let wm=false;
+function dim(k,on){G[k].traverse(o=>{const m=o.material;if(!m)return;
+ if(on){if(m.userData.t0===undefined){m.userData.t0=m.transparent;m.userData.o0=m.opacity}m.transparent=true;m.opacity=.14;m.depthWrite=false}
+ else if(m.userData.t0!==undefined){m.transparent=m.userData.t0;m.opacity=m.userData.o0;m.depthWrite=true}
+ m.needsUpdate=true})}
+
+// ---------- tag meshes for picking ----------
+const pick=[];
+for(const k in G)G[k].traverse(o=>{if(o.isMesh){o.userData.k=k;if(o!==led&&k!=='ceil')pick.push(o)}});
+
+// ---------- UI: legend, highlight, tooltip, labels ----------
+let hk=null;
+function setE(k,on){G[k].traverse(o=>{const m=o.material;if(!m||!m.emissive)return;
+ if(on){if(m.userData.e0===undefined){m.userData.e0=m.emissive.getHex();m.userData.i0=m.emissiveIntensity}m.emissive.setHex(GR[k].color);m.emissiveIntensity=.55}
+ else if(m.userData.e0!==undefined){m.emissive.setHex(m.userData.e0);m.emissiveIntensity=m.userData.i0}})}
+function hl(k){if(k===hk)return;if(hk)setE(hk,false);hk=k;if(k)setE(k,true)}
+const lg=document.getElementById('lg'),lw=document.getElementById('lw');
+for(const k in GR){const l=document.createElement('label');l.className='row';
+ l.innerHTML='<input type="checkbox" checked><i style="background:'+hex(GR[k].color)+'"></i>'+GR[k].name;
+ l.firstChild.onchange=e=>{G[k].visible=e.target.checked};
+ l.onmouseenter=()=>hl(k);l.onmouseleave=()=>hl(null);(GR[k].w?lw:lg).append(l)}
+
+const ANCH=[['racks','GPU racks',0,2.9,-7.4],['cooling','CRAH cooling unit',15,3.1,-3.5],['cooling','CRAH cooling unit',-15,3.1,.5],
+ ['cooling','Liquid manifold',-7.7,2.8,-3],['pdu','PDU',7,2.3,-4.6],['ups','UPS batteries',-6,2.4,9.2],['feed','Power feed',10,2.9,9.2],
+ ['trays','Cable trays',0,3.95,-3],['trays','Network core',0,2.5,-11.5],[null,'Cold aisle',3.5,.2,0],[null,'Hot aisle',3.5,.2,-3],
+ ['w_intake','1 Intake: municipal / groundwater',41,1.9,-16.8,1],['w_intake','Storage tank',32,5,-16.8,1],['w_treat','2 Treatment',26,2.9,-17.6,1],
+ ['w_cold','3 Chiller plant',28,2.7,2.4,1],['w_cold','Cold supply',14,3.1,6.6,1],['w_hot','4 Hot return',24,3.4,7.2,1],
+ ['w_tower','5 Cooling towers',37.5,4.7,2.4,1],['w_tower','Evaporation',41,8,2.4,1],['w_tower','Recirculation',33.2,.9,5,1],['w_tower','Blowdown / discharge',40,1.1,-8.5,1]];
+const lab=document.getElementById('labels');
+const LB=ANCH.map(a=>{const d=document.createElement('div');d.className='lab';d.textContent=a[1];d.style.borderColor=a[0]?hex(GR[a[0]].color):'#8d99ab';lab.append(d);return{d,k:a[0],p:new THREE.Vector3(a[2],a[3],a[4]),w:a[5]}});
+let showL=true;
+const lbtn=document.getElementById('lbl');
+lbtn.onclick=()=>{showL=!showL;lbtn.classList.toggle('on',showL);lab.style.display=showL?'':'none'};
+
+const tip=document.getElementById('tip'),rc=new THREE.Raycaster(),mp=new THREE.Vector2();
+let mx=0,my=0,onC=false,dirty=false;
+renderer.domElement.addEventListener('pointermove',e=>{mx=e.clientX;my=e.clientY;onC=true;dirty=true});
+renderer.domElement.addEventListener('pointerleave',()=>{onC=false;tip.style.display='none';hl(null)});
+function doPick(){dirty=false;mp.set(mx/innerWidth*2-1,-(my/innerHeight)*2+1);rc.setFromCamera(mp,camera);
+ const h=rc.intersectObjects(pick).find(h=>G[h.object.userData.k].visible);
+ if(h){const k=h.object.userData.k;hl(k);tip.innerHTML='<b style="color:'+hex(GR[k].color)+'">'+GR[k].name+'</b>'+GR[k].desc;
+  tip.style.display='block';tip.style.left=Math.min(mx+14,innerWidth-250)+'px';tip.style.top=(my+14)+'px'}
+ else{hl(null);tip.style.display='none'}}
+
+// ---------- camera reset ----------
+let tw=null;
+function fly(P,T){tw={t:0,p:camera.position.clone(),g:controls.target.clone(),P,T}}
+document.getElementById('reset').onclick=()=>fly(P0,T0);
+const PW=new THREE.Vector3(32,22,44),TW=new THREE.Vector3(20,0,-4),wbtn=document.getElementById('wat');
+wbtn.onclick=()=>{wm=!wm;wbtn.classList.toggle('on',wm);wbtn.textContent=wm?'Water process: showing flow':'Water process: show flow';
+ DIM.forEach(k=>dim(k,wm));fly(wm?PW:P0,wm?TW:T0)};
+controls.addEventListener('start',()=>{tw=null});
+
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+
+// ---------- loop ----------
+const clock=new THREE.Clock(),PMIN=new THREE.Vector3(-46,0,-26),PMAX=new THREE.Vector3(52,6,26),v=new THREE.Vector3();
+function loop(){requestAnimationFrame(loop);
+ const dt=Math.min(clock.getDelta(),.05);
+ if(tw){tw.t=Math.min(1,tw.t+dt/1.1);const k=tw.t<.5?4*tw.t**3:1-Math.pow(-2*tw.t+2,3)/2;
+  camera.position.lerpVectors(tw.p,tw.P,k);controls.target.lerpVectors(tw.g,tw.T,k);if(tw.t>=1)tw=null}
+ controls.update();controls.target.clamp(PMIN,PMAX);
+ fans.forEach(([b,s])=>{b.rotation.z+=dt*9*s});updWater(dt);
+ for(let n=0;n<28;n++){const i=(Math.random()*lc.length)|0,c=lc[i];
+  if(c.r+c.g+c.b>lb[i].r+lb[i].g+lb[i].b-.01)c.multiplyScalar(.12);else c.copy(lb[i]);led.setColorAt(i,c)}
+ led.instanceColor.needsUpdate=true;
+ if(dirty&&onC)doPick();
+ if(showL)LB.forEach(l=>{v.copy(l.p).project(camera);const vis=v.z<1&&(!l.k||G[l.k].visible)&&(!l.w||wm);
+  l.d.style.display=vis?'':'none';if(vis)l.d.style.transform='translate('+((v.x*.5+.5)*innerWidth)+'px,'+((-v.y*.5+.5)*innerHeight)+'px) translate(-50%,-120%)'});
+ renderer.render(scene,camera)}
+loop();
+})();
+</script>
+</body>
+</html>
